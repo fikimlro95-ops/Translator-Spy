@@ -1,0 +1,210 @@
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace LensaTerjemah
+{
+    public struct PhysicalRect
+    {
+        public int X;
+        public int Y;
+        public int Width;
+        public int Height;
+    }
+
+    public static class Win32Helper
+    {
+        public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+
+        public const int GWL_EXSTYLE = -20;
+        public const int WS_EX_TRANSPARENT = 0x00000020;
+        public const int WS_EX_LAYERED = 0x00080000;
+
+        public const int WM_HOTKEY = 0x0312;
+        public const uint MOD_CONTROL = 0x0002;
+        public const uint MOD_SHIFT = 0x0004;
+        public const uint MOD_NOREPEAT = 0x4000;
+
+        public const int HOTKEY_TRANSLATE_ID = 9001;
+        public const int HOTKEY_LOCK_ID = 9002;
+
+        public const uint VK_T = 0x54;
+        public const uint VK_L = 0x4C;
+
+        private static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool DestroyIcon(IntPtr hIcon);
+
+        public static void EnablePerMonitorDpiAwareness()
+        {
+            try
+            {
+                SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            }
+            catch
+            {
+                // Abaikan jika OS tidak mendukung Per-Monitor V2
+            }
+        }
+
+        public static bool ExcludeFromCapture(IntPtr hwnd, out string error)
+        {
+            if (SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
+            {
+                error = null;
+                return true;
+            }
+            int code = Marshal.GetLastWin32Error();
+            error = "SetWindowDisplayAffinity gagal (kode " + code + "). Pastikan Windows 10 versi 2004+ atau Windows 11.";
+            return false;
+        }
+
+        public static void SetClickThrough(IntPtr hwnd, bool enable)
+        {
+            int exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
+            if (enable)
+            {
+                SetWindowLong(hwnd, GWL_EXSTYLE, exStyle | WS_EX_LAYERED | WS_EX_TRANSPARENT);
+            }
+            else
+            {
+                SetWindowLong(hwnd, GWL_EXSTYLE, exStyle & ~WS_EX_TRANSPARENT);
+            }
+        }
+
+        public static PhysicalRect? GetCaptureRectPx(IntPtr hwnd, int topInsetPx)
+        {
+            RECT rect;
+            if (!GetClientRect(hwnd, out rect))
+                return null;
+
+            POINT origin = new POINT { X = 0, Y = 0 };
+            if (!ClientToScreen(hwnd, ref origin))
+                return null;
+
+            int totalW = Math.Max(1, rect.Right - rect.Left);
+            int totalH = Math.Max(1, rect.Bottom - rect.Top);
+            int inset = Math.Max(0, Math.Min(topInsetPx, totalH - 1));
+
+            return new PhysicalRect
+            {
+                X = origin.X,
+                Y = origin.Y + inset,
+                Width = totalW,
+                Height = Math.Max(1, totalH - inset)
+            };
+        }
+
+        /// <summary>
+        /// Menangkap area layar pada koordinat piksel fisik (mendukung DPI & multi-monitor).
+        /// Karena WDA_EXCLUDEFROMCAPTURE aktif, overlay tidak ikut tertangkap.
+        /// </summary>
+        public static Bitmap CaptureScreenRegion(PhysicalRect rect, out string error)
+        {
+            Rectangle vs = SystemInformation.VirtualScreen;
+            int left = Math.Max(rect.X, vs.Left);
+            int top = Math.Max(rect.Y, vs.Top);
+            int right = Math.Min(rect.X + rect.Width, vs.Right);
+            int bottom = Math.Min(rect.Y + rect.Height, vs.Bottom);
+
+            int width = right - left;
+            int height = bottom - top;
+
+            if (width <= 0 || height <= 0)
+            {
+                error = "Area kotak overlay berada di luar layar aktif.";
+                return null;
+            }
+
+            try
+            {
+                Bitmap bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.CopyFromScreen(left, top, 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
+                }
+                error = null;
+                return bmp;
+            }
+            catch (Exception ex)
+            {
+                error = "Gagal menangkap layar: " + ex.Message;
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Membuat ikon tray 16x16 bergaya bingkai lensa cyan secara terprogram.
+        /// </summary>
+        public static Icon CreateTrayIcon()
+        {
+            using (Bitmap bmp = new Bitmap(16, 16, PixelFormat.Format32bppArgb))
+            {
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(Color.FromArgb(225, 15, 23, 42));
+                    using (Pen pen = new Pen(Color.FromArgb(255, 56, 189, 248), 2))
+                    {
+                        g.DrawRectangle(pen, 1, 1, 13, 13);
+                    }
+                    using (Brush b = new SolidBrush(Color.FromArgb(255, 56, 189, 248)))
+                    {
+                        g.FillRectangle(b, 7, 7, 2, 2);
+                    }
+                }
+                IntPtr hIcon = bmp.GetHicon();
+                try
+                {
+                    return (Icon)Icon.FromHandle(hIcon).Clone();
+                }
+                finally
+                {
+                    DestroyIcon(hIcon);
+                }
+            }
+        }
+    }
+}

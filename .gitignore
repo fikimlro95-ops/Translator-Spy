@@ -1,0 +1,17 @@
+# Build outputs
+*.exe
+*.dll
+*.pdb
+bin/
+obj/
+
+# Local config (jangan pernah commit API key)
+config.json
+config.toml
+.env
+
+# IDE / OS
+.vs/
+.vscode/
+Thumbs.db
+Desktop.ini
