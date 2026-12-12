@@ -9,19 +9,21 @@ Dibangun dengan **C# (WPF + Win32 + WinRT)** dan dikompilasi menggunakan compile
 ## Fitur Utama
 
 - **Overlay Transparan & Selalu di Atas:** Jendela tanpa border, bisa digeser dan diubah ukurannya dari tepi/sudut, lengkap dengan toolbar ringkas.
-- **Tampilan In-Place (Gaya Google Lens):** Hasil terjemahan muncul tepat di atas posisi teks aslinya dengan latar kaca gelap transparan tipis, ukuran font *auto-fit*, anti-tindih antar-box, hover untuk melihat teks asli, dan klik untuk menyalin. Tersedia juga tombol **Daftar / Posisi** untuk beralih ke mode daftar teks lengkap.
+- **Tampilan In-Place (Gaya Google Lens):** Hasil terjemahan muncul tepat di atas posisi teks aslinya dengan latar kaca gelap transparan tipis, ukuran font *auto-fit*, anti-tindih antar-box, bisa **blok/salin sebagian teks (`Ctrl+C`)**, dan hover untuk melihat teks asli. Kepekatan latar & skala ukuran font bisa diatur lewat slider di Pengaturan.
 - **Anti Self-Capture (`WDA_EXCLUDEFROMCAPTURE`):** Menggunakan `SetWindowDisplayAffinity` sehingga bingkai dan toolbar overlay tidak ikut tertangkap saat tangkap layar.
-- **DPI Per-Monitor V2 & Multi-Monitor:** Koordinat piksel fisik akurat di layar dengan skala 100%–200% maupun konfigurasi dua monitor.
-- **3 Pilihan Mesin Terjemahan:**
-  1. **Google AI Studio (Gemini)** — memakai API key dari [aistudio.google.com](https://aistudio.google.com/apikey) dengan deteksi otomatis model Flash yang aktif.
+- **DPI Per-Monitor V2 & Multi-Monitor:** Koordinat piksel fisik akurat di layar dengan skala 100%–200%, 4K, maupun konfigurasi dua monitor.
+- **3 Pilihan Mesin Terjemahan + Auto-Fallback & Cache:**
+  1. **Google AI Studio (Gemini)** — memakai API key dari [aistudio.google.com](https://aistudio.google.com/apikey) dengan deteksi otomatis model Flash yang aktif + **auto-fallback otomatis ke Gratis** jika terkena limit `429`.
   2. **Gratis (Tanpa API Key)** — langsung jalan tanpa perlu mendaftar atau mengisi API key.
   3. **DeepL API v2** — mendukung akun DeepL Free (`:fx`) maupun Pro.
-- **Hotkey Global & System Tray:**
-  - **Tekan `T` dua kali (`T+T`)** — Langsung aktifkan / perbarui terjemahan **layar penuh**.
+  - Dilengkapi **Cache RAM (80 entri terakhir)** agar terjemahan ulang di layar yang sama tampil instan (`0 ms`) dan hemat kuota.
+- **Hotkey Global, Snip Area & System Tray:**
+  - **Tekan `T` dua kali (`T+T`)** — Langsung aktifkan / perbarui terjemahan **layar penuh** (dilengkapi jeda pintar anti salah pencet saat sedang mengetik kata seperti *"letter"* / *"setting"*).
   - **Tekan `S` dua kali (`S+S`)** — Bersihkan hasil terjemahan dan sembunyikan overlay kembali ke Standby (bisa juga pakai `Esc`).
-  - `Ctrl+Shift+T` — Tangkap & terjemahkan (mode layar penuh maupun mode kotak).
-  - `Ctrl+Shift+L` — Toggle **Mode Kunci (klik tembus / `WS_EX_TRANSPARENT`)** pada mode kotak.
-  - Ikon **System Tray** dengan menu cepat: *Terjemah Layar Penuh (T 2×)*, *Tampilkan Mode Kotak*, *Mode Kunci*, *Pengaturan...*, dan *Keluar*.
+  - **`Ctrl+Shift+S`** — Mode **Pilih Area Cepat (*Snip-to-Translate*)** seperti `Win+Shift+S`: seret kotak di bagian layar mana pun untuk menerjemahkan area tersebut saja.
+  - **`Ctrl+Shift+T`** — Tangkap & terjemahkan (mode layar penuh maupun mode kotak).
+  - **`Ctrl+Shift+L`** — Toggle **Mode Kunci (klik tembus / `WS_EX_TRANSPARENT`)** pada mode kotak.
+  - **Single-Instance (`Mutex`)** & **Run at Startup** (centang di Pengaturan agar otomatis jalan saat Windows nyala).
 - **Aman & Tidak Membekukan UI:** OCR dan permintaan jaringan berjalan asinkron di latar belakang. API key disimpan lokal di `%APPDATA%\LensaTerjemah\config.json` (tidak pernah ditulis di kode sumber).
 
 ---

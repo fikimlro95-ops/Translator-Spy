@@ -25,6 +25,11 @@ namespace LensaTerjemah
         public bool show_original_text = true;
         public bool start_fullscreen_standby = true;
         public bool double_tap_t_enabled = true;
+        public bool auto_fallback_on_429 = true;
+        /// <summary>Kepekatan latar kotak teks in-place (60..245, default 145).</summary>
+        public int overlay_opacity = 145;
+        /// <summary>Skala ukuran font in-place (0.75..1.60, default 1.0).</summary>
+        public double font_scale = 1.0;
     }
 
     public class TranslationOutput
@@ -74,6 +79,8 @@ namespace LensaTerjemah
                 if (cfg.deepl_api_key == null) cfg.deepl_api_key = "";
                 if (string.IsNullOrEmpty(cfg.source_lang)) cfg.source_lang = "EN";
                 if (string.IsNullOrEmpty(cfg.target_lang)) cfg.target_lang = "ID";
+                if (cfg.overlay_opacity < 60 || cfg.overlay_opacity > 245) cfg.overlay_opacity = 145;
+                if (cfg.font_scale < 0.75 || cfg.font_scale > 1.60) cfg.font_scale = 1.0;
                 return cfg;
             }
             catch (Exception ex)
@@ -103,7 +110,10 @@ namespace LensaTerjemah
                     "  \"target_lang\": \"" + EscapeJson(cfg.target_lang ?? "ID") + "\",\n" +
                     "  \"show_original_text\": " + (cfg.show_original_text ? "true" : "false") + ",\n" +
                     "  \"start_fullscreen_standby\": " + (cfg.start_fullscreen_standby ? "true" : "false") + ",\n" +
-                    "  \"double_tap_t_enabled\": " + (cfg.double_tap_t_enabled ? "true" : "false") + "\n" +
+                    "  \"double_tap_t_enabled\": " + (cfg.double_tap_t_enabled ? "true" : "false") + ",\n" +
+                    "  \"auto_fallback_on_429\": " + (cfg.auto_fallback_on_429 ? "true" : "false") + ",\n" +
+                    "  \"overlay_opacity\": " + Math.Max(60, Math.Min(245, cfg.overlay_opacity)) + ",\n" +
+                    "  \"font_scale\": " + Math.Max(0.75, Math.Min(1.60, cfg.font_scale)).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + "\n" +
                     "}\n";
 
                 File.WriteAllText(path, pretty, Encoding.UTF8);
@@ -127,6 +137,10 @@ namespace LensaTerjemah
     {
         private static readonly HttpClient Client;
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+        private static readonly object CacheLock = new object();
+        private static readonly Dictionary<string, TranslationOutput> Cache = new Dictionary<string, TranslationOutput>();
+        private static readonly Queue<string> CacheOrder = new Queue<string>();
+        private const int MaxCacheEntries = 80;
 
         static TranslatorService()
         {
@@ -155,15 +169,80 @@ namespace LensaTerjemah
             }
 
             string provider = (cfg.provider ?? "gemini").ToLowerInvariant();
+            string cacheKey = provider + "|" + (sourceCode ?? "Auto") + "|" + (targetCode ?? "ID") + "|" + string.Join("\u001E", cleanBlocks);
+
+            // Cek cache RAM terlebih dahulu (instan 0 ms & hemat kuota API)
+            lock (CacheLock)
+            {
+                TranslationOutput cached;
+                if (Cache.TryGetValue(cacheKey, out cached))
+                {
+                    return new TranslationOutput
+                    {
+                        TranslatedText = cached.TranslatedText,
+                        TranslatedBlocks = new List<string>(cached.TranslatedBlocks),
+                        DetectedSourceLang = cached.DetectedSourceLang,
+                        EngineLabel = cached.EngineLabel + " • Cache"
+                    };
+                }
+            }
+
+            TranslationOutput result;
             if (provider == "google_free")
             {
-                return await TranslateBlocksGoogleFreeAsync(cleanBlocks, sourceCode, targetCode);
+                result = await TranslateBlocksGoogleFreeAsync(cleanBlocks, sourceCode, targetCode);
             }
-            if (provider == "deepl")
+            else if (provider == "deepl")
             {
-                return await TranslateBlocksDeepLAsync(cfg.deepl_api_key, configPath, cleanBlocks, sourceCode == "Auto" ? null : sourceCode, deeplTargetCode);
+                result = await TranslateBlocksDeepLAsync(cfg.deepl_api_key, configPath, cleanBlocks, sourceCode == "Auto" ? null : sourceCode, deeplTargetCode);
             }
-            return await TranslateBlocksGeminiAsync(cfg.gemini_api_key, cfg.gemini_model, configPath, cleanBlocks, sourceDisplay, targetDisplay);
+            else
+            {
+                bool hitRateLimit = false;
+                result = null;
+                try
+                {
+                    result = await TranslateBlocksGeminiAsync(cfg.gemini_api_key, cfg.gemini_model, configPath, cleanBlocks, sourceDisplay, targetDisplay);
+                }
+                catch (GeminiRateLimitException)
+                {
+                    if (!cfg.auto_fallback_on_429)
+                        throw new InvalidOperationException("Batas permintaan Google AI Studio tercapai (429). Tunggu beberapa detik atau aktifkan Auto-Fallback di Pengaturan.");
+                    hitRateLimit = true;
+                }
+
+                if (hitRateLimit)
+                {
+                    result = await TranslateBlocksGoogleFreeAsync(cleanBlocks, sourceCode, targetCode);
+                    result.EngineLabel = "Google Gratis (Fallback 429)";
+                }
+            }
+
+            // Simpan ke cache RAM (hanya jika tidak fallback error sementara)
+            if (result != null && result.TranslatedBlocks != null && !result.EngineLabel.Contains("Fallback"))
+            {
+                lock (CacheLock)
+                {
+                    if (!Cache.ContainsKey(cacheKey))
+                    {
+                        if (CacheOrder.Count >= MaxCacheEntries)
+                        {
+                            string oldest = CacheOrder.Dequeue();
+                            Cache.Remove(oldest);
+                        }
+                        CacheOrder.Enqueue(cacheKey);
+                    }
+                    Cache[cacheKey] = new TranslationOutput
+                    {
+                        TranslatedText = result.TranslatedText,
+                        TranslatedBlocks = new List<string>(result.TranslatedBlocks),
+                        DetectedSourceLang = result.DetectedSourceLang,
+                        EngineLabel = result.EngineLabel
+                    };
+                }
+            }
+
+            return result;
         }
 
         private static async Task<TranslationOutput> TranslateBlocksGoogleFreeAsync(
@@ -500,6 +579,11 @@ namespace LensaTerjemah
             public GeminiModelNotFoundException(string msg) : base(msg) { }
         }
 
+        private class GeminiRateLimitException : Exception
+        {
+            public GeminiRateLimitException(string msg) : base(msg) { }
+        }
+
         private static async Task<List<string>> DiscoverFlashCandidatesAsync(string apiKey, string excludeModel)
         {
             List<string> flashList = new List<string>();
@@ -633,7 +717,7 @@ namespace LensaTerjemah
                     if (code == 400 || code == 401 || code == 403)
                         throw new InvalidOperationException("API key Google AI Studio ditolak (" + code + ").\nPastikan API key dari aistudio.google.com benar.");
                     if (code == 429)
-                        throw new InvalidOperationException("Batas permintaan Google AI Studio tercapai (429). Tunggu beberapa detik lalu coba lagi.");
+                        throw new GeminiRateLimitException("Batas permintaan Google AI Studio tercapai (429).");
                     throw new InvalidOperationException("Google AI Studio mengembalikan error HTTP " + code + ": " + body);
                 }
 

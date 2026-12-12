@@ -1,8 +1,10 @@
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace LensaTerjemah
 {
@@ -35,6 +37,7 @@ namespace LensaTerjemah
 
         public const int HOTKEY_TRANSLATE_ID = 9001;
         public const int HOTKEY_LOCK_ID = 9002;
+        public const int HOTKEY_SNIP_ID = 9003;
 
         public const uint VK_T = 0x54;
         public const uint VK_S = 0x53;
@@ -141,6 +144,59 @@ namespace LensaTerjemah
         public static void MoveWindowPhysical(IntPtr hwnd, PhysicalRect rect)
         {
             SetWindowPos(hwnd, HWND_TOPMOST, rect.X, rect.Y, rect.Width, rect.Height, SWP_NOACTIVATE);
+        }
+
+        private const string StartupRunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string StartupValueName = "LensaTerjemah";
+
+        public static bool IsAutoStartEnabled()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(StartupRunKey, false))
+                {
+                    if (key == null) return false;
+                    string val = key.GetValue(StartupValueName) as string;
+                    return !string.IsNullOrEmpty(val);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool SetAutoStart(bool enable, out string error)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(StartupRunKey, true))
+                {
+                    if (key == null)
+                    {
+                        error = "Gagal membuka registry Startup Windows.";
+                        return false;
+                    }
+
+                    if (enable)
+                    {
+                        string exePath = Assembly.GetExecutingAssembly().Location;
+                        key.SetValue(StartupValueName, "\"" + exePath + "\"");
+                    }
+                    else
+                    {
+                        if (key.GetValue(StartupValueName) != null)
+                            key.DeleteValue(StartupValueName, false);
+                    }
+                }
+                error = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = "Gagal mengubah Startup Windows: " + ex.Message;
+                return false;
+            }
         }
 
         public static void EnablePerMonitorDpiAwareness()
