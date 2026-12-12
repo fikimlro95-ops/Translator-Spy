@@ -23,6 +23,8 @@ namespace LensaTerjemah
         public string source_lang = "EN";
         public string target_lang = "ID";
         public bool show_original_text = true;
+        public bool start_fullscreen_standby = true;
+        public bool double_tap_t_enabled = true;
     }
 
     public class TranslationOutput
@@ -99,7 +101,9 @@ namespace LensaTerjemah
                     "  \"deepl_api_key\": \"" + EscapeJson(cfg.deepl_api_key ?? "") + "\",\n" +
                     "  \"source_lang\": \"" + EscapeJson(cfg.source_lang ?? "EN") + "\",\n" +
                     "  \"target_lang\": \"" + EscapeJson(cfg.target_lang ?? "ID") + "\",\n" +
-                    "  \"show_original_text\": " + (cfg.show_original_text ? "true" : "false") + "\n" +
+                    "  \"show_original_text\": " + (cfg.show_original_text ? "true" : "false") + ",\n" +
+                    "  \"start_fullscreen_standby\": " + (cfg.start_fullscreen_standby ? "true" : "false") + ",\n" +
+                    "  \"double_tap_t_enabled\": " + (cfg.double_tap_t_enabled ? "true" : "false") + "\n" +
                     "}\n";
 
                 File.WriteAllText(path, pretty, Encoding.UTF8);

@@ -17,9 +17,11 @@ Dibangun dengan **C# (WPF + Win32 + WinRT)** dan dikompilasi menggunakan compile
   2. **Gratis (Tanpa API Key)** — langsung jalan tanpa perlu mendaftar atau mengisi API key.
   3. **DeepL API v2** — mendukung akun DeepL Free (`:fx`) maupun Pro.
 - **Hotkey Global & System Tray:**
-  - `Ctrl+Shift+T` — Tangkap area kotak, jalankan OCR, dan terjemahkan (tetap bekerja meski jendela tidak fokus atau sedang terkunci).
-  - `Ctrl+Shift+L` — Toggle **Mode Kunci (klik tembus / `WS_EX_TRANSPARENT`)**.
-  - Ikon **System Tray** dengan menu cepat: *Terjemahkan Sekarang*, *Mode Kunci*, *Pengaturan...*, dan *Keluar*.
+  - **Tekan `T` dua kali (`T+T`)** — Langsung aktifkan / perbarui terjemahan **layar penuh**.
+  - **Tekan `S` dua kali (`S+S`)** — Bersihkan hasil terjemahan dan sembunyikan overlay kembali ke Standby (bisa juga pakai `Esc`).
+  - `Ctrl+Shift+T` — Tangkap & terjemahkan (mode layar penuh maupun mode kotak).
+  - `Ctrl+Shift+L` — Toggle **Mode Kunci (klik tembus / `WS_EX_TRANSPARENT`)** pada mode kotak.
+  - Ikon **System Tray** dengan menu cepat: *Terjemah Layar Penuh (T 2×)*, *Tampilkan Mode Kotak*, *Mode Kunci*, *Pengaturan...*, dan *Keluar*.
 - **Aman & Tidak Membekukan UI:** OCR dan permintaan jaringan berjalan asinkron di latar belakang. API key disimpan lokal di `%APPDATA%\LensaTerjemah\config.json` (tidak pernah ditulis di kode sumber).
 
 ---

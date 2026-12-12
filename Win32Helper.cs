@@ -23,6 +23,12 @@ namespace LensaTerjemah
         public const int WS_EX_LAYERED = 0x00080000;
 
         public const int WM_HOTKEY = 0x0312;
+        public const int WH_KEYBOARD_LL = 13;
+        public const int WM_KEYDOWN = 0x0100;
+        public const int WM_KEYUP = 0x0101;
+        public const int WM_SYSKEYDOWN = 0x0104;
+        public const int WM_SYSKEYUP = 0x0105;
+
         public const uint MOD_CONTROL = 0x0002;
         public const uint MOD_SHIFT = 0x0004;
         public const uint MOD_NOREPEAT = 0x4000;
@@ -31,7 +37,17 @@ namespace LensaTerjemah
         public const int HOTKEY_LOCK_ID = 9002;
 
         public const uint VK_T = 0x54;
+        public const uint VK_S = 0x53;
         public const uint VK_L = 0x4C;
+        private const int VK_CONTROL = 0x11;
+        private const int VK_MENU = 0x12;
+        private const int VK_LWIN = 0x5B;
+        private const int VK_RWIN = 0x5C;
+
+        public delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+        private const uint SWP_NOACTIVATE = 0x0010;
+        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
 
         private static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
 
@@ -77,6 +93,55 @@ namespace LensaTerjemah
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool DestroyIcon(IntPtr hIcon);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int vKey);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        public static extern IntPtr GetModuleHandle(string lpModuleName);
+
+        public static bool IsModifierHeld()
+        {
+            return (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0
+                || (GetAsyncKeyState(VK_MENU) & 0x8000) != 0
+                || (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0
+                || (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
+        }
+
+        /// <summary>
+        /// Mendapatkan area piksel fisik monitor tempat kursor mouse berada saat ini.
+        /// </summary>
+        public static PhysicalRect GetActiveMonitorRectPx()
+        {
+            Rectangle b = Screen.FromPoint(Cursor.Position).Bounds;
+            return new PhysicalRect
+            {
+                X = b.X,
+                Y = b.Y,
+                Width = b.Width,
+                Height = b.Height
+            };
+        }
+
+        /// <summary>
+        /// Memindahkan & mengubah ukuran jendela menggunakan koordinat piksel fisik (akurat untuk multi-monitor & DPI).
+        /// </summary>
+        public static void MoveWindowPhysical(IntPtr hwnd, PhysicalRect rect)
+        {
+            SetWindowPos(hwnd, HWND_TOPMOST, rect.X, rect.Y, rect.Width, rect.Height, SWP_NOACTIVATE);
+        }
 
         public static void EnablePerMonitorDpiAwareness()
         {

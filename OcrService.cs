@@ -118,109 +118,130 @@ namespace LensaTerjemah
                 throw new InvalidOperationException("Gambar hasil tangkapan kosong.");
 
             uint maxDim = OcrEngine.MaxImageDimension;
+            double scale = 1.0;
+            Bitmap workBmp = bitmap;
+            bool ownsWorkBmp = false;
+
+            // Jika layar beresolusi > 2600px (mis. 4K), perkecil sementara agar Windows OCR tetap jalan
+            // lalu kembalikan koordinat blok ke piksel layar asli.
             if ((uint)bitmap.Width > maxDim || (uint)bitmap.Height > maxDim)
             {
-                throw new InvalidOperationException(
-                    "Ukuran kotak terlalu besar (" + bitmap.Width + "×" + bitmap.Height + " px). " +
-                    "Maksimum Windows OCR adalah " + maxDim + " px per sisi.");
+                scale = Math.Min((double)maxDim / bitmap.Width, (double)maxDim / bitmap.Height);
+                int nw = Math.Max(1, (int)Math.Floor(bitmap.Width * scale));
+                int nh = Math.Max(1, (int)Math.Floor(bitmap.Height * scale));
+                workBmp = new Bitmap(nw, nh, PixelFormat.Format32bppArgb);
+                using (Graphics g = Graphics.FromImage(workBmp))
+                {
+                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(bitmap, 0, 0, nw, nh);
+                }
+                ownsWorkBmp = true;
             }
 
-            string activeTag;
-            OcrEngine engine = CreateEngine(langPrefix, langDisplayName, out activeTag);
-
-            // Salin piksel 32-bit BGRA ke byte[] untuk SoftwareBitmap
-            int w = bitmap.Width;
-            int h = bitmap.Height;
-            byte[] bgra = new byte[w * h * 4];
-
-            BitmapData data = bitmap.LockBits(
-                new Rectangle(0, 0, w, h),
-                ImageLockMode.ReadOnly,
-                PixelFormat.Format32bppArgb);
             try
             {
-                int rowBytes = w * 4;
-                for (int y = 0; y < h; y++)
+                string activeTag;
+                OcrEngine engine = CreateEngine(langPrefix, langDisplayName, out activeTag);
+
+                // Salin piksel 32-bit BGRA ke byte[] untuk SoftwareBitmap
+                int w = workBmp.Width;
+                int h = workBmp.Height;
+                byte[] bgra = new byte[w * h * 4];
+
+                BitmapData data = workBmp.LockBits(
+                    new Rectangle(0, 0, w, h),
+                    ImageLockMode.ReadOnly,
+                    PixelFormat.Format32bppArgb);
+                try
                 {
-                    IntPtr srcRow = IntPtr.Add(data.Scan0, y * data.Stride);
-                    Marshal.Copy(srcRow, bgra, y * rowBytes, rowBytes);
+                    int rowBytes = w * 4;
+                    for (int y = 0; y < h; y++)
+                    {
+                        IntPtr srcRow = IntPtr.Add(data.Scan0, y * data.Stride);
+                        Marshal.Copy(srcRow, bgra, y * rowBytes, rowBytes);
+                    }
+                }
+                finally
+                {
+                    workBmp.UnlockBits(data);
+                }
+
+                for (int i = 3; i < bgra.Length; i += 4)
+                {
+                    bgra[i] = 255;
+                }
+
+                IBuffer buffer = CryptographicBuffer.CreateFromByteArray(bgra);
+                using (SoftwareBitmap softwareBitmap = SoftwareBitmap.CreateCopyFromBuffer(
+                    buffer,
+                    BitmapPixelFormat.Bgra8,
+                    w,
+                    h,
+                    BitmapAlphaMode.Ignore))
+                {
+                    OcrResult result = await AwaitWinRt(engine.RecognizeAsync(softwareBitmap));
+
+                    double invScale = 1.0 / scale;
+
+                    // 1. Ekstrak setiap baris beserta bounding box pikselnya
+                    List<OcrBlock> rawLines = new List<OcrBlock>();
+                    foreach (OcrLine line in result.Lines)
+                    {
+                        string t = (line.Text ?? "").Trim();
+                        if (t.Length == 0) continue;
+
+                        double minX = double.MaxValue;
+                        double minY = double.MaxValue;
+                        double maxX = 0;
+                        double maxY = 0;
+                        bool hasBox = false;
+
+                        foreach (OcrWord word in line.Words)
+                        {
+                            var r = word.BoundingRect;
+                            if (r.Width <= 0 || r.Height <= 0) continue;
+                            if (r.X < minX) minX = r.X;
+                            if (r.Y < minY) minY = r.Y;
+                            if (r.X + r.Width > maxX) maxX = r.X + r.Width;
+                            if (r.Y + r.Height > maxY) maxY = r.Y + r.Height;
+                            hasBox = true;
+                        }
+
+                        if (!hasBox) continue;
+
+                        double lineH = Math.Max(8, (maxY - minY) * invScale);
+                        rawLines.Add(new OcrBlock
+                        {
+                            Text = t,
+                            X = minX * invScale,
+                            Y = minY * invScale,
+                            Width = Math.Max(10, (maxX - minX) * invScale),
+                            Height = lineH,
+                            LineHeight = lineH,
+                            LineCount = 1
+                        });
+                    }
+
+                    // 2. Gabungkan baris yang berdekatan & sejajar menjadi blok paragraf
+                    List<OcrBlock> grouped = GroupNearbyLines(rawLines);
+
+                    List<string> fullText = new List<string>();
+                    foreach (OcrBlock b in grouped)
+                    {
+                        fullText.Add(b.Text);
+                    }
+
+                    return new OcrOutput
+                    {
+                        Text = string.Join("\n", fullText),
+                        LanguageTag = activeTag,
+                        Blocks = grouped
+                    };
                 }
             }
             finally
             {
-                bitmap.UnlockBits(data);
-            }
-
-            for (int i = 3; i < bgra.Length; i += 4)
-            {
-                bgra[i] = 255;
-            }
-
-            IBuffer buffer = CryptographicBuffer.CreateFromByteArray(bgra);
-            using (SoftwareBitmap softwareBitmap = SoftwareBitmap.CreateCopyFromBuffer(
-                buffer,
-                BitmapPixelFormat.Bgra8,
-                w,
-                h,
-                BitmapAlphaMode.Ignore))
-            {
-                OcrResult result = await AwaitWinRt(engine.RecognizeAsync(softwareBitmap));
-
-                // 1. Ekstrak setiap baris beserta bounding box pikselnya
-                List<OcrBlock> rawLines = new List<OcrBlock>();
-                foreach (OcrLine line in result.Lines)
-                {
-                    string t = (line.Text ?? "").Trim();
-                    if (t.Length == 0) continue;
-
-                    double minX = double.MaxValue;
-                    double minY = double.MaxValue;
-                    double maxX = 0;
-                    double maxY = 0;
-                    bool hasBox = false;
-
-                    foreach (OcrWord word in line.Words)
-                    {
-                        var r = word.BoundingRect;
-                        if (r.Width <= 0 || r.Height <= 0) continue;
-                        if (r.X < minX) minX = r.X;
-                        if (r.Y < minY) minY = r.Y;
-                        if (r.X + r.Width > maxX) maxX = r.X + r.Width;
-                        if (r.Y + r.Height > maxY) maxY = r.Y + r.Height;
-                        hasBox = true;
-                    }
-
-                    if (!hasBox) continue;
-
-                    double lineH = Math.Max(8, maxY - minY);
-                    rawLines.Add(new OcrBlock
-                    {
-                        Text = t,
-                        X = minX,
-                        Y = minY,
-                        Width = Math.Max(10, maxX - minX),
-                        Height = lineH,
-                        LineHeight = lineH,
-                        LineCount = 1
-                    });
-                }
-
-                // 2. Gabungkan baris yang berdekatan & sejajar menjadi blok paragraf
-                //    agar kalimat multi-baris diterjemahkan utuh namun tombol/label terpisah tetap di posisinya.
-                List<OcrBlock> grouped = GroupNearbyLines(rawLines);
-
-                List<string> fullText = new List<string>();
-                foreach (OcrBlock b in grouped)
-                {
-                    fullText.Add(b.Text);
-                }
-
-                return new OcrOutput
-                {
-                    Text = string.Join("\n", fullText),
-                    LanguageTag = activeTag,
-                    Blocks = grouped
-                };
+                if (ownsWorkBmp) workBmp.Dispose();
             }
         }
 

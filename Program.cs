@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -56,6 +57,13 @@ namespace LensaTerjemah
 
         private IntPtr _hwnd = IntPtr.Zero;
         private HwndSource _hwndSource;
+        private IntPtr _keyboardHook = IntPtr.Zero;
+        private Win32Helper.LowLevelKeyboardProc _keyboardProc;
+        private long _lastTTapTick = 0;
+        private bool _tKeyDown = false;
+        private long _lastSTapTick = 0;
+        private bool _sKeyDown = false;
+
         private Forms.NotifyIcon _trayIcon;
         private Icon _trayIconBitmap;
 
@@ -64,12 +72,20 @@ namespace LensaTerjemah
         private bool _clickThrough = false;
         private bool _isProcessing = false;
         private bool _inPlaceMode = true;
+        private bool _fullscreenMode = true;
+        private bool _isStandby = false;
+        private double _savedBoxLeft = 180;
+        private double _savedBoxTop = 140;
+        private double _savedBoxWidth = 540;
+        private double _savedBoxHeight = 260;
+
         private string _lastTranslated = "";
         private List<OcrBlock> _lastBlocks = new List<OcrBlock>();
         private List<string> _lastTranslatedBlocks = new List<string>();
         private double _lastCaptureDpi = 1.0;
 
         // Elemen UI utama
+        private RowDefinition _toolbarRowDef;
         private Border _toolbarBorder;
         private TextBlock _titleLabel;
         private StackPanel _toolbarControls;
@@ -77,7 +93,9 @@ namespace LensaTerjemah
         private ComboBox _dstCombo;
         private Button _btnTranslate;
         private Button _btnViewMode;
+        private Button _btnModeSwitch;
         private Button _btnClear;
+        private Button _btnLock;
 
         private Border _frameBorder;
         private Canvas _inPlaceCanvas;
@@ -104,6 +122,8 @@ namespace LensaTerjemah
         private StackPanel _modelRow;
         private TextBox _geminiModelBox;
         private CheckBox _chkShowOriginal;
+        private CheckBox _chkFullscreenStandby;
+        private CheckBox _chkDoubleTapT;
         private TextBlock _settingsFeedback;
         private TextBlock _ocrLangsInfo;
         private TextBlock _configPathInfo;
@@ -114,21 +134,23 @@ namespace LensaTerjemah
         {
             string cfgWarn;
             _config = ConfigManager.LoadOrCreate(out _configPath, out cfgWarn);
+            _fullscreenMode = _config.start_fullscreen_standby;
 
             Title = "LensaTerjemah";
-            Width = 540;
-            Height = 260;
+            Width = _savedBoxWidth;
+            Height = _savedBoxHeight;
             MinWidth = 340;
             MinHeight = 140;
             WindowStyle = WindowStyle.None;
             AllowsTransparency = true;
             Background = WpfBrushes.Transparent;
             Topmost = true;
-            ShowInTaskbar = true;
+            ShowInTaskbar = !_fullscreenMode;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
             BuildUi();
             ApplyConfigToUi();
+            ApplyModeVisuals();
 
             if (!string.IsNullOrEmpty(cfgWarn))
             {
@@ -136,6 +158,7 @@ namespace LensaTerjemah
             }
 
             SourceInitialized += OnSourceInitialized;
+            Loaded += OnWindowLoaded;
             Closing += OnWindowClosing;
             KeyDown += OnWindowKeyDown;
             SizeChanged += (s, e) => UpdateIdleStatusBadge();
@@ -145,98 +168,9 @@ namespace LensaTerjemah
         private void BuildUi()
         {
             Grid root = new Grid();
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(ToolbarHeight) });
+            _toolbarRowDef = new RowDefinition { Height = new GridLength(ToolbarHeight) };
+            root.RowDefinitions.Add(_toolbarRowDef);
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-
-            // === TOOLBAR ATAS ===
-            _toolbarBorder = new Border
-            {
-                Background = new SolidColorBrush(WpfColor.FromArgb(235, 15, 23, 42)),
-                CornerRadius = new CornerRadius(6, 6, 0, 0),
-                Padding = new Thickness(8, 0, 6, 0)
-            };
-            _toolbarBorder.MouseLeftButtonDown += (s, e) =>
-            {
-                if (!_clickThrough && e.LeftButton == MouseButtonState.Pressed)
-                {
-                    try { DragMove(); } catch { }
-                }
-            };
-
-            DockPanel dock = new DockPanel { LastChildFill = true };
-
-            // Sisi kanan toolbar (tombol aksi)
-            _toolbarControls = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            DockPanel.SetDock(_toolbarControls, Dock.Right);
-
-            _srcCombo = MakeCombo(SourceLangs, 54);
-            _srcCombo.SelectionChanged += (s, e) => SaveLangPrefs();
-
-            TextBlock arrow = new TextBlock
-            {
-                Text = "→",
-                Foreground = new SolidColorBrush(WpfColor.FromRgb(148, 163, 184)),
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(4, 0, 4, 0),
-                FontSize = 12
-            };
-
-            _dstCombo = MakeCombo(TargetLangs, 48);
-            _dstCombo.SelectionChanged += (s, e) => SaveLangPrefs();
-
-            _btnTranslate = MakeToolbarButton("Terjemah", WpfColor.FromRgb(125, 211, 252), "Tangkap, OCR & Terjemahkan (Ctrl+Shift+T)");
-            _btnTranslate.Click += (s, e) => TriggerTranslate();
-
-            _btnViewMode = MakeToolbarButton("Daftar", WpfColor.FromRgb(203, 213, 225), "Ganti tampilan antara Posisi (gaya Google Lens) dan Daftar");
-            _btnViewMode.Visibility = Visibility.Collapsed;
-            _btnViewMode.Click += (s, e) => ToggleViewMode();
-
-            _btnClear = MakeToolbarButton("Bersih", WpfColor.FromRgb(226, 232, 240), "Kembali transparan (Esc)");
-            _btnClear.Visibility = Visibility.Collapsed;
-            _btnClear.Click += (s, e) => ShowIdle();
-
-            Button btnSettings = MakeToolbarButton("⚙", WpfColor.FromRgb(226, 232, 240), "Pengaturan Mesin Terjemahan & info OCR");
-            btnSettings.Click += (s, e) =>
-            {
-                if (_settingsPanel.Visibility == Visibility.Visible) ShowIdle();
-                else OpenSettings();
-            };
-
-            Button btnLock = MakeToolbarButton("🔒", WpfColor.FromRgb(251, 191, 36), "Mode Kunci / Klik Tembus (Ctrl+Shift+L untuk buka)");
-            btnLock.Click += (s, e) => SetLockMode(true);
-
-            Button btnClose = MakeToolbarButton("✕", WpfColor.FromRgb(248, 113, 113), "Keluar dari LensaTerjemah");
-            btnClose.Click += (s, e) => Close();
-
-            _toolbarControls.Children.Add(_srcCombo);
-            _toolbarControls.Children.Add(arrow);
-            _toolbarControls.Children.Add(_dstCombo);
-            _toolbarControls.Children.Add(_btnTranslate);
-            _toolbarControls.Children.Add(_btnViewMode);
-            _toolbarControls.Children.Add(_btnClear);
-            _toolbarControls.Children.Add(btnSettings);
-            _toolbarControls.Children.Add(btnLock);
-            _toolbarControls.Children.Add(btnClose);
-
-            _titleLabel = new TextBlock
-            {
-                Text = "⠿ LensaTerjemah",
-                Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240)),
-                FontWeight = FontWeights.SemiBold,
-                FontSize = 12,
-                VerticalAlignment = VerticalAlignment.Center,
-                Cursor = Cursors.SizeAll
-            };
-
-            dock.Children.Add(_toolbarControls);
-            dock.Children.Add(_titleLabel);
-            _toolbarBorder.Child = dock;
-            Grid.SetRow(_toolbarBorder, 0);
-            root.Children.Add(_toolbarBorder);
 
             // === BINGKAI AREA TANGKAP ===
             Grid frameGrid = new Grid();
@@ -264,7 +198,7 @@ namespace LensaTerjemah
             // 1. Lencana status tipis saat Idle / info ringkas hasil
             _statusBadgeText = new TextBlock
             {
-                Text = "Ctrl+Shift+T: Terjemah | Ctrl+Shift+L: Kunci",
+                Text = "Tekan T 2× (layar penuh) | Ctrl+Shift+T: Terjemah",
                 FontFamily = new System.Windows.Media.FontFamily("Consolas"),
                 FontSize = 10.5,
                 Foreground = new SolidColorBrush(WpfColor.FromRgb(203, 213, 225))
@@ -285,21 +219,24 @@ namespace LensaTerjemah
             // 2. Panel Loading
             _loadingPanel = new Border
             {
-                Background = new SolidColorBrush(WpfColor.FromArgb(215, 12, 16, 24)),
-                CornerRadius = new CornerRadius(0, 0, 4, 4),
+                Background = new SolidColorBrush(WpfColor.FromArgb(200, 12, 16, 24)),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(18, 10, 18, 10),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
                 Visibility = Visibility.Collapsed,
                 Child = new TextBlock
                 {
                     Text = "Menangkap layar, membaca OCR & menerjemahkan...",
                     Foreground = new SolidColorBrush(WpfColor.FromRgb(186, 230, 253)),
-                    FontSize = 13.5,
+                    FontSize = 14,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center
                 }
             };
             innerOverlay.Children.Add(_loadingPanel);
 
-            // 3. Panel Hasil Terjemahan
+            // 3. Panel Hasil Terjemahan (mode Daftar)
             _resultPanel = BuildResultPanel();
             innerOverlay.Children.Add(_resultPanel);
 
@@ -315,7 +252,106 @@ namespace LensaTerjemah
             frameGrid.Children.Add(_frameBorder);
             root.Children.Add(frameGrid);
 
-            // === RESIZE HANDLES (tepi & sudut jendela) ===
+            // === TOOLBAR ATAS (di atas frameGrid agar di mode Layar Penuh mengambang rapi di tengah atas) ===
+            _toolbarBorder = new Border
+            {
+                Background = new SolidColorBrush(WpfColor.FromArgb(235, 15, 23, 42)),
+                CornerRadius = new CornerRadius(6, 6, 0, 0),
+                Padding = new Thickness(8, 0, 6, 0),
+                Height = ToolbarHeight
+            };
+            _toolbarBorder.MouseLeftButtonDown += (s, e) =>
+            {
+                if (!_clickThrough && !_fullscreenMode && e.LeftButton == MouseButtonState.Pressed)
+                {
+                    try { DragMove(); } catch { }
+                }
+            };
+
+            DockPanel dock = new DockPanel { LastChildFill = true };
+
+            _toolbarControls = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            DockPanel.SetDock(_toolbarControls, Dock.Right);
+
+            _srcCombo = MakeCombo(SourceLangs, 54);
+            _srcCombo.SelectionChanged += (s, e) => SaveLangPrefs();
+
+            TextBlock arrow = new TextBlock
+            {
+                Text = "→",
+                Foreground = new SolidColorBrush(WpfColor.FromRgb(148, 163, 184)),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(4, 0, 4, 0),
+                FontSize = 12
+            };
+
+            _dstCombo = MakeCombo(TargetLangs, 48);
+            _dstCombo.SelectionChanged += (s, e) => SaveLangPrefs();
+
+            _btnTranslate = MakeToolbarButton("Terjemah", WpfColor.FromRgb(125, 211, 252), "Tangkap, OCR & Terjemahkan (T 2× / Ctrl+Shift+T)");
+            _btnTranslate.Click += (s, e) => TriggerTranslate();
+
+            _btnViewMode = MakeToolbarButton("Daftar", WpfColor.FromRgb(203, 213, 225), "Ganti tampilan antara Posisi (gaya Google Lens) dan Daftar");
+            _btnViewMode.Visibility = Visibility.Collapsed;
+            _btnViewMode.Click += (s, e) => ToggleViewMode();
+
+            _btnModeSwitch = MakeToolbarButton("Kotak", WpfColor.FromRgb(203, 213, 225), "Beralih antara Mode Layar Penuh (T 2×) dan Mode Kotak geser");
+            _btnModeSwitch.Click += (s, e) => SwitchOverlayMode(!_fullscreenMode);
+
+            _btnClear = MakeToolbarButton("Bersih", WpfColor.FromRgb(226, 232, 240), "Bersihkan / sembunyikan overlay (Esc)");
+            _btnClear.Visibility = Visibility.Collapsed;
+            _btnClear.Click += (s, e) => DismissOrIdle();
+
+            Button btnSettings = MakeToolbarButton("⚙", WpfColor.FromRgb(226, 232, 240), "Pengaturan Mesin Terjemahan & pintasan");
+            btnSettings.Click += (s, e) =>
+            {
+                if (_settingsPanel.Visibility == Visibility.Visible) DismissOrIdle();
+                else OpenSettings();
+            };
+
+            _btnLock = MakeToolbarButton("🔒", WpfColor.FromRgb(251, 191, 36), "Mode Kunci / Klik Tembus (Ctrl+Shift+L untuk buka)");
+            _btnLock.Click += (s, e) => SetLockMode(true);
+
+            Button btnClose = MakeToolbarButton("✕", WpfColor.FromRgb(248, 113, 113), "Sembunyikan ke Tray (di mode Layar Penuh) atau Keluar");
+            btnClose.Click += (s, e) =>
+            {
+                if (_fullscreenMode) EnterStandby();
+                else Close();
+            };
+
+            _toolbarControls.Children.Add(_srcCombo);
+            _toolbarControls.Children.Add(arrow);
+            _toolbarControls.Children.Add(_dstCombo);
+            _toolbarControls.Children.Add(_btnTranslate);
+            _toolbarControls.Children.Add(_btnViewMode);
+            _toolbarControls.Children.Add(_btnModeSwitch);
+            _toolbarControls.Children.Add(_btnClear);
+            _toolbarControls.Children.Add(btnSettings);
+            _toolbarControls.Children.Add(_btnLock);
+            _toolbarControls.Children.Add(btnClose);
+
+            _titleLabel = new TextBlock
+            {
+                Text = "⠿ LensaTerjemah",
+                Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240)),
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0),
+                Cursor = Cursors.SizeAll
+            };
+
+            dock.Children.Add(_toolbarControls);
+            dock.Children.Add(_titleLabel);
+            _toolbarBorder.Child = dock;
+            Grid.SetRow(_toolbarBorder, 0);
+            root.Children.Add(_toolbarBorder);
+
+            // === RESIZE HANDLES (hanya aktif di Mode Kotak) ===
             AddResizeThumbs(root);
 
             Content = root;
@@ -529,12 +565,30 @@ namespace LensaTerjemah
 
             _chkShowOriginal = new CheckBox
             {
-                Content = "Tampilkan teks asli (OCR) di bawah hasil terjemahan",
+                Content = "Tampilkan teks asli (OCR) di mode Daftar",
+                Foreground = new SolidColorBrush(WpfColor.FromRgb(203, 213, 225)),
+                FontSize = 12,
+                Margin = new Thickness(0, 0, 0, 4)
+            };
+            stack.Children.Add(_chkShowOriginal);
+
+            _chkFullscreenStandby = new CheckBox
+            {
+                Content = "Mulai otomatis standby layar penuh di System Tray",
+                Foreground = new SolidColorBrush(WpfColor.FromRgb(203, 213, 225)),
+                FontSize = 12,
+                Margin = new Thickness(0, 0, 0, 4)
+            };
+            stack.Children.Add(_chkFullscreenStandby);
+
+            _chkDoubleTapT = new CheckBox
+            {
+                Content = "Aktifkan pintasan tekan tombol T dua kali (T+T) untuk terjemah layar penuh",
                 Foreground = new SolidColorBrush(WpfColor.FromRgb(203, 213, 225)),
                 FontSize = 12,
                 Margin = new Thickness(0, 0, 0, 8)
             };
-            stack.Children.Add(_chkShowOriginal);
+            stack.Children.Add(_chkDoubleTapT);
 
             StackPanel btnRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
             Button btnSave = MakeToolbarButton("Simpan", WpfColor.FromRgb(125, 211, 252), null);
@@ -546,13 +600,15 @@ namespace LensaTerjemah
                 {
                     _config.gemini_api_key = (_apiKeyBox.Password ?? "").Trim();
                     string m = (_geminiModelBox.Text ?? "").Trim();
-                    _config.gemini_model = m.Length == 0 ? "gemini-2.5-flash" : m;
+                    _config.gemini_model = m.Length == 0 ? "gemini-flash-latest" : m;
                 }
                 else if (prov == "deepl")
                 {
                     _config.deepl_api_key = (_apiKeyBox.Password ?? "").Trim();
                 }
                 _config.show_original_text = _chkShowOriginal.IsChecked == true;
+                _config.start_fullscreen_standby = _chkFullscreenStandby.IsChecked == true;
+                _config.double_tap_t_enabled = _chkDoubleTapT.IsChecked == true;
                 string err;
                 if (ConfigManager.Save(_config, _configPath, out err))
                 {
@@ -578,7 +634,7 @@ namespace LensaTerjemah
             };
 
             Button btnCloseSettings = MakeToolbarButton("Tutup", WpfColor.FromRgb(226, 232, 240), null);
-            btnCloseSettings.Click += (s, e) => ShowIdle();
+            btnCloseSettings.Click += (s, e) => DismissOrIdle();
 
             btnRow.Children.Add(btnSave);
             btnRow.Children.Add(btnOpenFolder);
@@ -608,9 +664,10 @@ namespace LensaTerjemah
 
             stack.Children.Add(new TextBlock
             {
-                Text = "Pintasan global: Ctrl+Shift+T (Terjemah) • Ctrl+Shift+L (Kunci/Buka)",
+                Text = "Pintasan global: Tekan T 2× (Terjemah Layar Penuh) • Tekan S 2× (Bersihkan/Sembunyikan) • Ctrl+Shift+T • Esc",
                 FontSize = 11,
                 Foreground = new SolidColorBrush(WpfColor.FromRgb(148, 163, 184)),
+                TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 4, 0, 0)
             });
 
@@ -756,9 +813,129 @@ namespace LensaTerjemah
                 _statusBadgeText.Text = "⚠ Sebagian hotkey global sudah dipakai aplikasi lain.";
             }
 
-            // 3. Pasang ikon System Tray
+            // 3. Pasang keyboard hook ringan untuk deteksi tekan tombol T dua kali (T+T)
+            InstallDoubleTapTHook();
+
+            // 4. Pasang ikon System Tray
             SetupTrayIcon();
             UpdateIdleStatusBadge();
+        }
+
+        private void OnWindowLoaded(object sender, RoutedEventArgs e)
+        {
+            if (_fullscreenMode)
+            {
+                EnterStandby();
+                if (_trayIcon != null)
+                {
+                    _trayIcon.BalloonTipTitle = "LensaTerjemah Aktif";
+                    _trayIcon.BalloonTipText = "Standby layar penuh siap! Tekan T 2× untuk terjemahkan, tekan S 2× untuk membersihkan.";
+                    _trayIcon.ShowBalloonTip(3500);
+                }
+            }
+        }
+
+        private void InstallDoubleTapTHook()
+        {
+            _keyboardProc = KeyboardHookCallback;
+            using (Process curProc = Process.GetCurrentProcess())
+            using (ProcessModule curMod = curProc.MainModule)
+            {
+                IntPtr hMod = Win32Helper.GetModuleHandle(curMod != null ? curMod.ModuleName : null);
+                _keyboardHook = Win32Helper.SetWindowsHookEx(Win32Helper.WH_KEYBOARD_LL, _keyboardProc, hMod, 0);
+            }
+        }
+
+        private IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode >= 0 && _config.double_tap_t_enabled)
+            {
+                int msg = wParam.ToInt32();
+                int vkCode = Marshal.ReadInt32(lParam);
+
+                if (msg == Win32Helper.WM_KEYUP || msg == Win32Helper.WM_SYSKEYUP)
+                {
+                    if (vkCode == (int)Win32Helper.VK_T)
+                        _tKeyDown = false;
+                    else if (vkCode == (int)Win32Helper.VK_S)
+                        _sKeyDown = false;
+                }
+                else if (msg == Win32Helper.WM_KEYDOWN || msg == Win32Helper.WM_SYSKEYDOWN)
+                {
+                    if (vkCode == (int)Win32Helper.VK_T)
+                    {
+                        _lastSTapTick = 0;
+                        // Abaikan auto-repeat saat tombol ditahan, dan abaikan jika Ctrl/Alt/Win sedang ditekan
+                        if (!_tKeyDown && !Win32Helper.IsModifierHeld())
+                        {
+                            _tKeyDown = true;
+                            long now = Environment.TickCount;
+                            long diff = unchecked(now - _lastTTapTick);
+                            if (_lastTTapTick != 0 && diff >= 0 && diff <= 360)
+                            {
+                                _lastTTapTick = 0;
+                                Dispatcher.BeginInvoke(new Action(OnDoubleTapT));
+                            }
+                            else
+                            {
+                                _lastTTapTick = now;
+                            }
+                        }
+                    }
+                    else if (vkCode == (int)Win32Helper.VK_S)
+                    {
+                        _lastTTapTick = 0;
+                        if (!_sKeyDown && !Win32Helper.IsModifierHeld())
+                        {
+                            _sKeyDown = true;
+                            long now = Environment.TickCount;
+                            long diff = unchecked(now - _lastSTapTick);
+                            if (_lastSTapTick != 0 && diff >= 0 && diff <= 360)
+                            {
+                                _lastSTapTick = 0;
+                                Dispatcher.BeginInvoke(new Action(OnDoubleTapS));
+                            }
+                            else
+                            {
+                                _lastSTapTick = now;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // Tombol lain ditekan di antara T+T atau S+S -> reset timer
+                        _lastTTapTick = 0;
+                        _lastSTapTick = 0;
+                    }
+                }
+            }
+
+            return Win32Helper.CallNextHookEx(_keyboardHook, nCode, wParam, lParam);
+        }
+
+        private void OnDoubleTapT()
+        {
+            if (_isProcessing) return;
+
+            if (!_fullscreenMode)
+            {
+                SwitchOverlayMode(true);
+            }
+            TriggerFullscreenTranslate();
+        }
+
+        private void OnDoubleTapS()
+        {
+            if (_isProcessing) return;
+
+            if (_fullscreenMode && !_isStandby)
+            {
+                EnterStandby();
+            }
+            else if (!_fullscreenMode)
+            {
+                ShowIdle();
+            }
         }
 
         private void SetupTrayIcon()
@@ -767,12 +944,20 @@ namespace LensaTerjemah
             _trayIcon = new Forms.NotifyIcon
             {
                 Icon = _trayIconBitmap,
-                Text = "LensaTerjemah (Ctrl+Shift+T Terjemah | Ctrl+Shift+L Kunci)",
+                Text = "LensaTerjemah (Tekan T 2× untuk terjemah layar penuh)",
                 Visible = true
             };
 
             Forms.ContextMenuStrip menu = new Forms.ContextMenuStrip();
-            menu.Items.Add("Terjemahkan Sekarang (Ctrl+Shift+T)", null, (s, e) => Dispatcher.BeginInvoke(new Action(TriggerTranslate)));
+            menu.Items.Add("Terjemah Layar Penuh (T 2×)", null, (s, e) => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!_fullscreenMode) SwitchOverlayMode(true);
+                TriggerFullscreenTranslate();
+            })));
+            menu.Items.Add("Tampilkan Mode Kotak (Geser/Resize)", null, (s, e) => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                SwitchOverlayMode(false);
+            })));
             menu.Items.Add("Mode Kunci / Klik Tembus (Ctrl+Shift+L)", null, (s, e) => Dispatcher.BeginInvoke(new Action(() => SetLockMode(!_clickThrough))));
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("Pengaturan...", null, (s, e) => Dispatcher.BeginInvoke(new Action(OpenSettings)));
@@ -811,12 +996,17 @@ namespace LensaTerjemah
         {
             if (e.Key == Key.Escape && !_isProcessing)
             {
-                ShowIdle();
+                DismissOrIdle();
             }
         }
 
         private void OnWindowClosing(object sender, System.ComponentModel.CancelEventArgs e)
         {
+            if (_keyboardHook != IntPtr.Zero)
+            {
+                Win32Helper.UnhookWindowsHookEx(_keyboardHook);
+                _keyboardHook = IntPtr.Zero;
+            }
             if (_hwnd != IntPtr.Zero)
             {
                 Win32Helper.UnregisterHotKey(_hwnd, Win32Helper.HOTKEY_TRANSLATE_ID);
@@ -1104,9 +1294,119 @@ namespace LensaTerjemah
             return string.IsNullOrWhiteSpace(_config.gemini_api_key);
         }
 
+        private void ApplyModeVisuals()
+        {
+            if (_fullscreenMode)
+            {
+                // Di Mode Layar Penuh: Canvas mengisi penuh dari Y=0 tanpa border biru,
+                // toolbar mengambang ringkas di tengah atas layar.
+                _toolbarRowDef.Height = new GridLength(0);
+                Grid.SetRow(_toolbarBorder, 1);
+                _toolbarBorder.HorizontalAlignment = HorizontalAlignment.Center;
+                _toolbarBorder.VerticalAlignment = VerticalAlignment.Top;
+                _toolbarBorder.CornerRadius = new CornerRadius(0, 0, 8, 8);
+                _frameBorder.BorderThickness = new Thickness(0);
+                _frameBorder.CornerRadius = new CornerRadius(0);
+                _btnModeSwitch.Content = "Kotak";
+                _btnLock.Visibility = Visibility.Collapsed;
+                _titleLabel.Text = "LensaTerjemah";
+                _titleLabel.Cursor = Cursors.Arrow;
+                _settingsPanel.HorizontalAlignment = HorizontalAlignment.Center;
+                _settingsPanel.VerticalAlignment = VerticalAlignment.Center;
+                _settingsPanel.MaxWidth = 520;
+                _settingsPanel.MaxHeight = 460;
+                _errorPanel.HorizontalAlignment = HorizontalAlignment.Center;
+                _errorPanel.VerticalAlignment = VerticalAlignment.Center;
+                _errorPanel.MaxWidth = 520;
+                _resultPanel.Margin = new Thickness(40, 42, 40, 40);
+
+                foreach (Thumb t in _resizeThumbs) t.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                _toolbarRowDef.Height = new GridLength(ToolbarHeight);
+                Grid.SetRow(_toolbarBorder, 0);
+                _toolbarBorder.HorizontalAlignment = HorizontalAlignment.Stretch;
+                _toolbarBorder.VerticalAlignment = VerticalAlignment.Stretch;
+                _toolbarBorder.CornerRadius = new CornerRadius(6, 6, 0, 0);
+                _frameBorder.BorderThickness = new Thickness(2);
+                _frameBorder.CornerRadius = new CornerRadius(0, 0, 6, 6);
+                _btnModeSwitch.Content = "Penuh";
+                _btnLock.Visibility = Visibility.Visible;
+                _titleLabel.Text = "⠿ LensaTerjemah";
+                _titleLabel.Cursor = Cursors.SizeAll;
+                _settingsPanel.HorizontalAlignment = HorizontalAlignment.Stretch;
+                _settingsPanel.VerticalAlignment = VerticalAlignment.Stretch;
+                _settingsPanel.MaxWidth = double.PositiveInfinity;
+                _settingsPanel.MaxHeight = double.PositiveInfinity;
+                _errorPanel.HorizontalAlignment = HorizontalAlignment.Stretch;
+                _errorPanel.VerticalAlignment = VerticalAlignment.Stretch;
+                _errorPanel.MaxWidth = double.PositiveInfinity;
+                _resultPanel.Margin = new Thickness(0);
+
+                foreach (Thumb t in _resizeThumbs) t.Visibility = _clickThrough ? Visibility.Collapsed : Visibility.Visible;
+            }
+        }
+
+        private void SwitchOverlayMode(bool toFullscreen)
+        {
+            if (!toFullscreen && _fullscreenMode)
+            {
+                _fullscreenMode = false;
+                _isStandby = false;
+                ShowInTaskbar = true;
+                ApplyModeVisuals();
+                Left = _savedBoxLeft;
+                Top = _savedBoxTop;
+                Width = _savedBoxWidth;
+                Height = _savedBoxHeight;
+                Show();
+                ShowIdle();
+                Activate();
+            }
+            else if (toFullscreen && !_fullscreenMode)
+            {
+                _savedBoxLeft = Left;
+                _savedBoxTop = Top;
+                _savedBoxWidth = Width;
+                _savedBoxHeight = Height;
+                _fullscreenMode = true;
+                ShowInTaskbar = false;
+                ApplyModeVisuals();
+                EnterStandby();
+            }
+        }
+
+        private void EnterStandby()
+        {
+            _isStandby = true;
+            HideAllPanels();
+            _btnClear.Visibility = Visibility.Collapsed;
+            _btnViewMode.Visibility = Visibility.Collapsed;
+            Hide();
+        }
+
+        private void DismissOrIdle()
+        {
+            if (_fullscreenMode)
+                EnterStandby();
+            else
+                ShowIdle();
+        }
+
         private void OpenSettings()
         {
             SetLockMode(false);
+            if (_isStandby)
+            {
+                _isStandby = false;
+                if (_fullscreenMode && _hwnd != IntPtr.Zero)
+                {
+                    Win32Helper.MoveWindowPhysical(_hwnd, Win32Helper.GetActiveMonitorRectPx());
+                }
+                Show();
+            }
+
             HideAllPanels();
             _statusBadge.Visibility = Visibility.Collapsed;
             _btnClear.Visibility = Visibility.Visible;
@@ -1116,6 +1416,8 @@ namespace LensaTerjemah
             RefreshProviderFields();
 
             _chkShowOriginal.IsChecked = _config.show_original_text;
+            _chkFullscreenStandby.IsChecked = _config.start_fullscreen_standby;
+            _chkDoubleTapT.IsChecked = _config.double_tap_t_enabled;
             _settingsFeedback.Text = "";
 
             List<string> langs = OcrService.GetInstalledLanguageTags();
@@ -1173,7 +1475,41 @@ namespace LensaTerjemah
             }
         }
 
-        private async void TriggerTranslate()
+        private void TriggerFullscreenTranslate()
+        {
+            if (_isProcessing || _hwnd == IntPtr.Zero) return;
+
+            PhysicalRect monRect = Win32Helper.GetActiveMonitorRectPx();
+            _isStandby = false;
+            Win32Helper.MoveWindowPhysical(_hwnd, monRect);
+            Show();
+            RunTranslateForRect(monRect);
+        }
+
+        private void TriggerTranslate()
+        {
+            if (_isProcessing || _hwnd == IntPtr.Zero)
+                return;
+
+            if (_fullscreenMode)
+            {
+                TriggerFullscreenTranslate();
+                return;
+            }
+
+            double dpi = GetDpiScale();
+            int insetPx = (int)Math.Round(ToolbarHeight * dpi);
+            PhysicalRect? rectOpt = Win32Helper.GetCaptureRectPx(_hwnd, insetPx);
+            if (!rectOpt.HasValue)
+            {
+                ShowError("Gagal Menangkap Layar", "Koordinat layar jendela tidak tersedia.", false);
+                return;
+            }
+
+            RunTranslateForRect(rectOpt.Value);
+        }
+
+        private async void RunTranslateForRect(PhysicalRect captureRect)
         {
             if (_isProcessing || _hwnd == IntPtr.Zero)
                 return;
@@ -1189,14 +1525,6 @@ namespace LensaTerjemah
             }
 
             double dpi = GetDpiScale();
-            int insetPx = (int)Math.Round(ToolbarHeight * dpi);
-            PhysicalRect? rectOpt = Win32Helper.GetCaptureRectPx(_hwnd, insetPx);
-            if (!rectOpt.HasValue)
-            {
-                ShowError("Gagal Menangkap Layar", "Koordinat layar jendela tidak tersedia.", false);
-                return;
-            }
-
             LangOption srcLang = (_srcCombo.SelectedItem as LangOption) ?? SourceLangs[1];
             LangOption dstLang = (_dstCombo.SelectedItem as LangOption) ?? TargetLangs[0];
             AppConfig cfgSnapshot = new AppConfig
@@ -1224,7 +1552,7 @@ namespace LensaTerjemah
                 OcrOutput ocrOut = await Task.Run(async () =>
                 {
                     string capErr;
-                    using (Bitmap bmp = Win32Helper.CaptureScreenRegion(rectOpt.Value, out capErr))
+                    using (Bitmap bmp = Win32Helper.CaptureScreenRegion(captureRect, out capErr))
                     {
                         if (bmp == null)
                             throw new InvalidOperationException(capErr);
@@ -1312,7 +1640,7 @@ namespace LensaTerjemah
                 {
                     RenderInPlaceBlocks();
                     _inPlaceCanvas.Visibility = Visibility.Visible;
-                    _statusBadgeText.Text = summary + " (blok teks lalu Ctrl+C untuk salin, Esc bersih)";
+                    _statusBadgeText.Text = summary + " (blok teks lalu Ctrl+C salin | S 2× atau Esc untuk bersih)";
                     _statusBadgeText.Foreground = new SolidColorBrush(WpfColor.FromRgb(125, 211, 252));
                     _statusBadge.Visibility = Visibility.Visible;
                 }
