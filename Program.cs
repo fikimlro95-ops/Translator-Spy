@@ -979,15 +979,24 @@ namespace LensaTerjemah
 
                 double fontSize = Math.Max(11.5, Math.Min(28.0, lineH * 0.95));
 
-                TextBlock tb = new TextBlock
+                TextBox tb = new TextBox
                 {
                     Text = trText,
+                    IsReadOnly = true,
+                    IsReadOnlyCaretVisible = false,
+                    Background = WpfBrushes.Transparent,
+                    BorderThickness = new Thickness(0),
+                    Padding = new Thickness(0),
+                    Margin = new Thickness(0),
                     Foreground = new SolidColorBrush(WpfColor.FromRgb(250, 252, 255)),
+                    SelectionBrush = new SolidColorBrush(WpfColor.FromRgb(56, 189, 248)),
+                    SelectionOpacity = 0.45,
                     FontSize = fontSize,
                     FontWeight = FontWeights.SemiBold,
                     TextWrapping = TextWrapping.Wrap,
-                    LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
-                    LineHeight = fontSize * 1.12,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                    Cursor = Cursors.IBeam,
                     Effect = new DropShadowEffect
                     {
                         Color = Colors.Black,
@@ -996,6 +1005,8 @@ namespace LensaTerjemah
                         Opacity = 0.85
                     }
                 };
+                TextBlock.SetLineStackingStrategy(tb, LineStackingStrategy.BlockLineHeight);
+                TextBlock.SetLineHeight(tb, fontSize * 1.12);
 
                 Border pill = new Border
                 {
@@ -1006,8 +1017,7 @@ namespace LensaTerjemah
                     Padding = new Thickness(4, 1, 4, 1),
                     MinWidth = Math.Min(w, targetMaxW),
                     MaxWidth = targetMaxW,
-                    Cursor = Cursors.Hand,
-                    ToolTip = "Asli: " + blk.Text + "\n(Klik untuk menyalin terjemahan)",
+                    ToolTip = "Asli: " + blk.Text + "\n(Blok sebagian teks lalu Ctrl+C / klik kanan → Copy)",
                     Child = tb
                 };
 
@@ -1017,7 +1027,7 @@ namespace LensaTerjemah
                 {
                     fontSize = Math.Max(9.5, fontSize - 1.0);
                     tb.FontSize = fontSize;
-                    tb.LineHeight = fontSize * 1.12;
+                    TextBlock.SetLineHeight(tb, fontSize * 1.12);
                     pill.Measure(new System.Windows.Size(targetMaxW, double.PositiveInfinity));
                 }
 
@@ -1044,18 +1054,6 @@ namespace LensaTerjemah
                 }
 
                 placedRects.Add(new Rect(x, y, measuredW, measuredH));
-
-                string copyVal = trText;
-                pill.MouseLeftButtonUp += (s, e) =>
-                {
-                    try
-                    {
-                        Clipboard.SetText(copyVal);
-                        _statusBadgeText.Text = "✓ Tersalin ke clipboard";
-                        _statusBadgeText.Foreground = new SolidColorBrush(WpfColor.FromRgb(134, 239, 172));
-                    }
-                    catch { }
-                };
 
                 Canvas.SetLeft(pill, x);
                 Canvas.SetTop(pill, y);
@@ -1314,7 +1312,7 @@ namespace LensaTerjemah
                 {
                     RenderInPlaceBlocks();
                     _inPlaceCanvas.Visibility = Visibility.Visible;
-                    _statusBadgeText.Text = summary + " (klik blok untuk salin, Esc bersih)";
+                    _statusBadgeText.Text = summary + " (blok teks lalu Ctrl+C untuk salin, Esc bersih)";
                     _statusBadgeText.Foreground = new SolidColorBrush(WpfColor.FromRgb(125, 211, 252));
                     _statusBadge.Visibility = Visibility.Visible;
                 }
